@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from app.datos import db, informes
-from app.seguridad.salida import validar_hallazgo
+from app.seguridad.salida import hallazgos_publicables, validar_hallazgo
 from app.servicios import prompts
 
 BASE = {"titulo": "Ubicación del auto", "severidad": "alta", "fuentes": ["POL-01.1"],
@@ -31,6 +31,23 @@ def test_verificar_pasa_por_las_guardias():
                               verificar="¿El cliente 45678912 ve solo su auto? Puede pasar a producción."))
     assert "45678912" not in h["verificar"] and "[DNI REDACTADO]" in h["verificar"]
     assert "pasar a producción" not in h["verificar"]
+
+
+def test_se_retiene_el_hallazgo_pendiente_y_solo_se_publican_citas_recuperadas():
+    citas = {"POL-01.2"}
+    pendiente = validar_hallazgo(dict(BASE, estado="confirmado"), citas)
+    sustentado = validar_hallazgo(dict(BASE, estado="confirmado",
+                                       fuentes=["POL-01.1", "POL-01.2", "POL-99.9"],
+                                       recomendacion="Ver POL-01.1 y POL-01.2."), citas)
+
+    assert pendiente["estado"] == "a_confirmar"
+    assert pendiente["fuentes"] == ["POL-01.1"]
+    publicado, = hallazgos_publicables([pendiente, sustentado], citas)
+    assert publicado["estado"] == "confirmado"
+    assert publicado["fuentes"] == ["POL-01.2"]
+    assert "POL-01.1" not in publicado["recomendacion"]
+    assert "fuentes_descartadas" not in publicado
+    assert sustentado["fuentes"] == ["POL-01.1", "POL-01.2"]
 
 
 def test_base_guarda_estado_y_migra_una_base_antigua(entorno):

@@ -212,8 +212,9 @@ class Herramientas:
                                         "revision_id, o descártalos.")
         sin_recuperar = [h["titulo"] for h in validos if h.get("fuente_recuperada") is False]
         if sin_recuperar:
-            respuesta["aviso"] = ("Estos hallazgos citan fuentes que no recuperaste con "
-                                  f"buscar_lineamiento: {sin_recuperar}. Verifícalas.")
+            respuesta["aviso"] = ("Estos hallazgos quedan pendientes de evidencia y no se publican: "
+                                  f"{sin_recuperar}. Recupera la fuente y registra de nuevo con "
+                                  "el mismo revision_id.")
         return respuesta
 
     # -- escalar_a_seguridad -------------------------------------------------
@@ -238,7 +239,7 @@ class Herramientas:
         revision = db.obtener_revision(revision_id, sesion_id)
         if revision is None:
             return {"error": f"la revisión {revision_id} no existe en esta conversación"}
-        ruta = informes.exportar(revision, formato)
+        ruta = informes.exportar(db.revision_publicable(revision, self.citas_turno), formato)
         info = {"revision_id": revision_id, "formato": formato,
                 "url": f"/api/revisiones/{revision_id}/informe.{formato}", "archivo": ruta.name}
         self.informes_turno.append(info)

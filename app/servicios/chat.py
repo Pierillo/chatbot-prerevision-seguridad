@@ -29,7 +29,8 @@ from app.llm import Router, SinProveedores
 from app.rag.indice import IndiceLineamientos
 from app.seguridad import alcance as alcance_mod
 from app.seguridad.entrada import revisar_entrada
-from app.seguridad.salida import con_aviso, revisar_salida
+from app.seguridad.salida import (con_aviso, hallazgos_publicables, revisar_salida,
+                                 texto_con_politicas_recuperadas)
 from app.servicios import prompts
 from app.servicios.faq import ClasificadorFAQ
 from app.servicios.herramientas import IDEMPOTENTES, Herramientas, esquemas
@@ -211,11 +212,12 @@ class ServicioChat:
         logs.info("herramienta.ejecutada", turno_id, herramienta=nombre,
                   ok="error" not in resultado, ms=ms, resumen=resumen)
         if nombre == "registrar_revision" and resultado.get("revision_id"):
+            citas = db.citas_de_sesion(sesion_id).union(herramientas.citas_turno)
+            publicados = hallazgos_publicables(herramientas.hallazgos_turno, citas)
             logs.info("revision.registrada", turno_id, revision=resultado["revision_id"],
-                      hallazgos=resultado.get("hallazgos_registrados"),
-                      seguridad=resultado.get("requieren_seguridad"))
+                      hallazgos=len(publicados), seguridad=sum(h["requiere_seguridad"] for h in publicados))
             for r in resultado.get("rechazados", []):
-                logs.aviso("hallazgo.rechazado", turno_id, titulo=r["titulo"][:60], motivo=r["motivo"])
+                logs.aviso("hallazgo.rechazado", turno_id, motivo=r["motivo"])
         if nombre == "escalar_a_seguridad" and resultado.get("escalamiento_id"):
             logs.info("escalado", turno_id, escalamiento=resultado["escalamiento_id"])
         return resultado
@@ -228,8 +230,7 @@ class ServicioChat:
             r = resultado.get("resultados", [])
             return f"{len(r)} fragmentos: " + ", ".join(x["cita"] for x in r) if r else "sin resultados"
         if nombre == "registrar_revision":
-            return (f"{resultado['revision_id']}: {resultado['hallazgos_registrados']} hallazgos, "
-                    f"{len(resultado.get('rechazados', []))} rechazados")
+            return resultado["revision_id"]
         if nombre == "escalar_a_seguridad":
             return resultado["escalamiento_id"]
         if nombre == "exportar_informe":
@@ -239,9 +240,11 @@ class ServicioChat:
     def _final(self, texto_modelo: str, herramientas: Herramientas, usadas: list[dict[str, Any]],
                sesion_id: str, usuario_id: str, turno_id: str, inicio: float, texto: str,
                enmascarados: dict[str, int], modelo: str, tokens: list[int]) -> RespuestaChat:
-        texto_modelo = texto_modelo.strip()
-        if not texto_modelo and herramientas.revisiones_turno:
-            h = herramientas.hallazgos_turno
+        citas = db.citas_de_sesion(sesion_id).union(herramientas.citas_turno)
+        texto_modelo = texto_con_politicas_recuperadas(texto_modelo, citas).strip()
+        hallazgos = herramientas.hallazgos_turno
+        h = hallazgos_publicables(hallazgos, citas)
+        if herramientas.revisiones_turno and (not texto_modelo or len(h) != len(hallazgos)):
             texto_modelo = (f"Registré la revisión {herramientas.revisiones_turno[-1]} con "
                             f"{len(h)} hallazgos ({sum(x['requiere_seguridad'] for x in h)} van a "
                             f"Seguridad; {sum(x.get('estado') == 'a_confirmar' for x in h)} "
@@ -308,16 +311,25 @@ class ServicioChat:
                          similitud=similitud, modelo=modelo, tokens=(tokens[0], tokens[1]),
                          latencia_ms=latencia, herramientas=usadas or [], citas=citas,
                          enmascarados=enmascarados or {})
+        recuperadas = db.citas_de_sesion(sesion_id) if h else set()
+        publicados = hallazgos_publicables(h.hallazgos_turno, recuperadas) if h else []
         logs.info("turno.fin", turno_id, ruta=ruta, ms=latencia, tokens_entrada=tokens[0],
-                  tokens_salida=tokens[1], herramientas=len(usadas or []),
-                  hallazgos=len(h.hallazgos_turno) if h else 0)
+                  tokens_salida=tokens[1], herramientas=len(usadas or []), hallazgos=len(publicados))
+        rechazados = [
+            {"titulo": texto_con_politicas_recuperadas(r["titulo"], recuperadas), "motivo": r["motivo"]}
+            for r in h.rechazados_turno
+        ] if h else []
+        herramientas_publicas = [
+            {**u, "consulta": texto_con_politicas_recuperadas(u["consulta"], recuperadas)}
+            if isinstance(u.get("consulta"), str) else u for u in (usadas or [])
+        ]
         return RespuestaChat(
             respuesta=respuesta, sesion_id=sesion_id, usuario_id=usuario_id, turno_id=turno_id,
             ruta=ruta, motivo=motivo, fuente=fuente, faq_id=faq_id, similitud=similitud,
             revision_id=(h.revisiones_turno[-1] if h and h.revisiones_turno else None),
-            hallazgos=h.hallazgos_turno if h else [], rechazados=h.rechazados_turno if h else [],
+            hallazgos=publicados, rechazados=rechazados,
             escalamientos=h.escalamientos_turno if h else [], informes=h.informes_turno if h else [],
-            documentos=h.documentos_turno if h else [], herramientas=usadas or [],
+            documentos=h.documentos_turno if h else [], herramientas=herramientas_publicas,
             enmascarados=enmascarados or {}, modo=modo, modelo=modelo, latencia_ms=latencia,
             tokens=tokens, aviso=aviso)
 

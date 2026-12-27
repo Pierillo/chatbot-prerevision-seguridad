@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from app import config
-from app.seguridad.citas import es_cita_valida, normalizar_cita
+from app.seguridad.citas import RE_POL, es_cita_valida, normalizar_cita
 from app.seguridad.entrada import enmascarar, normalizar
 
 # ---------------------------------------------------------------------------
@@ -157,6 +157,8 @@ def validar_hallazgo(crudo: dict[str, Any],
     }
     if citas_recuperadas is not None:
         hallazgo["fuente_recuperada"] = any(f in citas_recuperadas for f in validas)
+        if not hallazgo["fuente_recuperada"]:
+            hallazgo["estado"] = "a_confirmar"
     if descartadas:
         hallazgo["fuentes_descartadas"] = descartadas
     return hallazgo
@@ -177,6 +179,33 @@ def validar_hallazgos(crudos: Iterable[dict[str, Any]], citas_recuperadas: set[s
         (rechazados if isinstance(r, HallazgoRechazado) else validos).append(r)
     validos.sort(key=lambda h: (ORDEN_SEVERIDAD[h["severidad"]], not h["requiere_seguridad"]))
     return validos, rechazados
+
+
+def texto_con_politicas_recuperadas(texto: str, citas: set[str]) -> str:
+    """Omite referencias internas que no tienen evidencia recuperada."""
+    return RE_POL.sub(lambda m: m[0] if normalizar_cita(m[0]) in citas else "", texto)
+
+
+def hallazgos_publicables(hallazgos: list[dict[str, Any]], citas: set[str]) -> list[dict[str, Any]]:
+    publicados = []
+    for hallazgo in hallazgos:
+        recuperada = hallazgo.get("fuente_recuperada")
+        if recuperada is False:
+            continue
+        if recuperada is None:
+            publicados.append(hallazgo)
+            continue
+        fuentes = [f for f in hallazgo["fuentes"] if f in citas]
+        if not fuentes:
+            continue
+        visible = {**hallazgo, "fuentes": fuentes}
+        visible.pop("fuentes_descartadas", None)
+        for campo in ("titulo", "descripcion", "recomendacion", "verificar"):
+            visible[campo] = texto_con_politicas_recuperadas(visible.get(campo) or "", citas)
+        if "cita_interna" in visible:
+            visible["cita_interna"] = any(f.startswith("POL-") for f in fuentes)
+        publicados.append(visible)
+    return publicados
 
 
 # ---------------------------------------------------------------------------
