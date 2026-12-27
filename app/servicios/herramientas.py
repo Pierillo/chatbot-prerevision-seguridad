@@ -14,12 +14,13 @@ Igual que en el producto de la sesión 7:
 """
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Any, Callable
 
 from app import config
 from app.datos import db, informes
 from app.rag.indice import IndiceLineamientos
-from app.seguridad.citas import normalizar_cita
+from app.seguridad.citas import RE_POL, normalizar_cita, pasajes_internos
 from app.seguridad.entrada import enmascarar
 from app.seguridad.salida import validar_hallazgos
 
@@ -134,12 +135,18 @@ class Herramientas:
     def __init__(self, indice: IndiceLineamientos | None = None) -> None:
         self.indice = indice or IndiceLineamientos()
         self.citas_turno: list[str] = []
+        self.evidencias_turno: dict[str, dict[str, Any]] = {}
+        self.pasajes_por_revision: dict[str, dict[str, dict[str, Any]]] = {}
         self.documentos_turno: list[dict[str, Any]] = []
         self.revisiones_turno: list[str] = []
         self.hallazgos_turno: list[dict[str, Any]] = []
         self.rechazados_turno: list[dict[str, Any]] = []
         self.escalamientos_turno: list[str] = []
         self.informes_turno: list[dict[str, str]] = []
+
+    @cached_property
+    def pasajes(self) -> dict[str, dict[str, Any]]:
+        return pasajes_internos()
 
     def ejecutar(self, nombre: str, argumentos: dict[str, Any] | None, sesion_id: str) -> dict[str, Any]:
         funcion: Callable[..., dict[str, Any]] | None = getattr(self, f"_{nombre}", None)
@@ -158,6 +165,16 @@ class Herramientas:
         consulta, _tipos = enmascarar(str(consulta or "")[:500])
         if not consulta.strip():
             return {"error": "la consulta está vacía"}
+        exacta = RE_POL.fullmatch(consulta.strip())
+        if alcance != "externos" and exacta and exacta[2]:
+            cita = normalizar_cita(consulta)
+            pasaje = self.pasajes.get(cita)
+            if pasaje is None:
+                return {"resultados": [], "aviso": "El registro interno no devolvió la regla exacta."}
+            resultado = self._resultado_interno(pasaje)
+            self.citas_turno.append(cita)
+            self.documentos_turno.append(resultado)
+            return {"resultados": [resultado]}
         if not self.indice.disponible():
             return {"error": "no hay índice de lineamientos (ejecuta python -m scripts.indexar)",
                     "resultados": []}
@@ -167,9 +184,17 @@ class Herramientas:
         elif alcance == "externos":
             donde = {"tipo": {"$ne": "lineamiento"}}
         resultados = self.indice.buscar(consulta, donde=donde)
-        salida = [r.to_dict() for r in resultados]
-        for r in salida:
-            self.citas_turno.append(normalizar_cita(r["cita"]))
+        salida = []
+        for r in resultados:
+            resultado = r.to_dict()
+            cita = normalizar_cita(resultado["cita"])
+            if cita.startswith("POL-"):
+                pasaje = self.pasajes.get(cita)
+                if pasaje is None or alcance == "externos":
+                    continue
+                resultado = self._resultado_interno(pasaje, resultado)
+            self.citas_turno.append(cita)
+            salida.append(resultado)
         self.documentos_turno.extend(salida)
         if not salida:
             return {"resultados": [], "aviso": (
@@ -178,13 +203,32 @@ class Herramientas:
                 "o indica que no encontraste un lineamiento aplicable.")}
         return {"resultados": salida}
 
+    def _resultado_interno(self, pasaje: dict[str, Any],
+                           encontrado: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.evidencias_turno[pasaje["cita"]] = pasaje
+        base = encontrado or {"id": pasaje["cita"], "pagina": None, "score": 1.0}
+        return {**base, **pasaje, "texto": pasaje["extracto"]}
+
     # -- registrar_revision ---------------------------------------------------
     def _registrar_revision(self, sesion_id: str, solucion: str, hallazgos: list | None = None,
                             resumen: str = "", revision_id: str | None = None,
                             preguntas_pendientes: list | None = None, **_: Any) -> dict[str, Any]:
         crudos = list(hallazgos or [])[:MAX_HALLAZGOS]
-        recuperadas = db.citas_de_sesion(sesion_id) | set(self.citas_turno)
-        validos, rechazados = validar_hallazgos(crudos, recuperadas)
+        evidencias = db.evidencias_de_sesion(sesion_id) | self.evidencias_turno
+        candidatos = self.pasajes_por_revision.get(revision_id, {})
+        recuperadas = {c for c in db.citas_de_sesion(sesion_id).union(self.citas_turno)
+                       if not c.startswith("POL-")} | evidencias.keys() | candidatos.keys()
+        reglas = self.pasajes.keys() | evidencias.keys() | candidatos.keys()
+        validos, rechazados = validar_hallazgos(crudos, recuperadas, reglas=reglas)
+        usados = {}
+        for hallazgo in validos:
+            hallazgo["evidencias"] = []
+            for cita in hallazgo["fuentes"]:
+                pasaje = evidencias.get(cita) or candidatos.get(cita)
+                if pasaje is not None:
+                    hallazgo["evidencias"].append(pasaje)
+                    if cita not in evidencias:
+                        usados[cita] = pasaje
         solucion = enmascarar(str(solucion or "Solución sin nombre"))[0][:200]
         resumen = enmascarar(str(resumen or ""))[0][:2000]
         preguntas = [enmascarar(str(p))[0][:500] for p in (preguntas_pendientes or [])][:15]
@@ -195,6 +239,10 @@ class Herramientas:
                 return {"error": f"la revisión {revision_id} no existe en esta conversación"}
         else:
             revision_id = db.crear_revision(sesion_id, solucion, resumen, preguntas, validos)
+
+        self.evidencias_turno.update(usados)
+        self.citas_turno.extend(usados)
+        self.pasajes_por_revision.pop(revision_id, None)
 
         self.revisiones_turno.append(revision_id)
         self.hallazgos_turno = validos
@@ -215,6 +263,17 @@ class Herramientas:
             respuesta["aviso"] = ("Estos hallazgos quedan pendientes de evidencia y no se publican: "
                                   f"{sin_recuperar}. Recupera la fuente y registra de nuevo con "
                                   "el mismo revision_id.")
+        por_revisar = {
+            cita: self.pasajes[cita]
+            for h in validos for cita in h["fuentes"]
+            if cita not in recuperadas and cita.startswith("POL-") and cita in self.pasajes
+        }
+        if por_revisar:
+            self.pasajes_por_revision[revision_id] = por_revisar
+            respuesta["pasajes_por_revisar"] = list(por_revisar.values())
+            respuesta["aviso"] = (
+                "Lee los pasajes del registro y conserva solo las citas que respalden la "
+                "observación. Vuelve a registrar la revisión con el mismo revision_id.")
         return respuesta
 
     # -- escalar_a_seguridad -------------------------------------------------

@@ -204,6 +204,11 @@ async function cargarEstado() {
 
 function tarjeta(h) {
   const fuentes = (h.fuentes || []).map(f => `<span class="fuente">${esc(f)}</span>`).join('');
+  const pasajes = (h.evidencias || []).map(e => `<details>
+    <summary>${esc(e.cita)} · ${esc(e.fuente)} v${esc(e.version)}</summary>
+    <p>${esc(e.seccion)} · ${esc(e.archivo)}, línea ${esc(e.linea)}</p>
+    <blockquote>${esc(e.extracto)}</blockquote>
+  </details>`).join('');
   return `<div class="tarjeta ${esc(h.severidad)}">
     <div class="insignias"><span class="ins ${esc(h.severidad)}">${esc(h.severidad)}</span>
       ${h.estado === 'confirmado' ? '<span class="ins conf" title="La solicitud lo dice explícitamente">confirmado</span>'
@@ -215,7 +220,7 @@ function tarjeta(h) {
     ${h.descripcion ? `<p><b>Qué pasa:</b> ${esc(h.descripcion)}</p>` : ''}
     ${h.recomendacion ? `<p><b>Recomendación:</b> ${esc(h.recomendacion)}</p>` : ''}
     ${h.verificar ? `<p><b>Qué confirmar:</b> ${esc(h.verificar)}</p>` : ''}
-    <div>${fuentes}</div></div>`;
+    <div>${fuentes}</div>${pasajes}</div>`;
 }
 
 async function cargarRevision(id, rechazados) {

@@ -127,7 +127,8 @@ class HallazgoRechazado:
 
 
 def validar_hallazgo(crudo: dict[str, Any],
-                     citas_recuperadas: set[str] | None = None) -> dict[str, Any] | HallazgoRechazado:
+                     citas_recuperadas: set[str] | None = None, *,
+                     reglas: set[str] | None = None) -> dict[str, Any] | HallazgoRechazado:
     """Normaliza un hallazgo del modelo o lo rechaza con su motivo."""
     titulo = _texto_seguro(crudo.get("titulo"), 200)
     if not titulo:
@@ -135,7 +136,7 @@ def validar_hallazgo(crudo: dict[str, Any],
     validas: list[str] = []
     descartadas: list[str] = []
     for fuente in _como_lista(crudo.get("fuentes")):
-        ok, motivo = es_cita_valida(fuente)
+        ok, motivo = es_cita_valida(fuente, reglas)
         (validas if ok else descartadas).append(normalizar_cita(fuente) if ok else f"{fuente} ({motivo})")
     validas = list(dict.fromkeys(validas))
     if not validas:
@@ -167,7 +168,8 @@ def validar_hallazgo(crudo: dict[str, Any],
 ORDEN_SEVERIDAD = {"alta": 0, "media": 1, "baja": 2}
 
 
-def validar_hallazgos(crudos: Iterable[dict[str, Any]], citas_recuperadas: set[str] | None = None
+def validar_hallazgos(crudos: Iterable[dict[str, Any]], citas_recuperadas: set[str] | None = None,
+                      *, reglas: set[str] | None = None
                       ) -> tuple[list[dict[str, Any]], list[HallazgoRechazado]]:
     validos: list[dict[str, Any]] = []
     rechazados: list[HallazgoRechazado] = []
@@ -175,7 +177,7 @@ def validar_hallazgos(crudos: Iterable[dict[str, Any]], citas_recuperadas: set[s
         if not isinstance(crudo, dict):
             rechazados.append(HallazgoRechazado(str(crudo)[:80], "formato inválido"))
             continue
-        r = validar_hallazgo(crudo, citas_recuperadas)
+        r = validar_hallazgo(crudo, citas_recuperadas, reglas=reglas)
         (rechazados if isinstance(r, HallazgoRechazado) else validos).append(r)
     validos.sort(key=lambda h: (ORDEN_SEVERIDAD[h["severidad"]], not h["requiere_seguridad"]))
     return validos, rechazados
@@ -195,13 +197,17 @@ def hallazgos_publicables(hallazgos: list[dict[str, Any]], citas: set[str]) -> l
         if recuperada is None:
             publicados.append(hallazgo)
             continue
-        fuentes = [f for f in hallazgo["fuentes"] if f in citas]
+        evidencias = hallazgo.get("evidencias")
+        verificadas = citas if evidencias is None else (
+            {c for c in citas if not c.startswith("POL-")} | {e["cita"] for e in evidencias}
+        )
+        fuentes = [f for f in hallazgo["fuentes"] if f in verificadas]
         if not fuentes:
             continue
         visible = {**hallazgo, "fuentes": fuentes}
         visible.pop("fuentes_descartadas", None)
         for campo in ("titulo", "descripcion", "recomendacion", "verificar"):
-            visible[campo] = texto_con_politicas_recuperadas(visible.get(campo) or "", citas)
+            visible[campo] = texto_con_politicas_recuperadas(visible.get(campo) or "", verificadas)
         if "cita_interna" in visible:
             visible["cita_interna"] = any(f.startswith("POL-") for f in fuentes)
         publicados.append(visible)

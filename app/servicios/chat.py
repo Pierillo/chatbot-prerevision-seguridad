@@ -240,7 +240,7 @@ class ServicioChat:
     def _final(self, texto_modelo: str, herramientas: Herramientas, usadas: list[dict[str, Any]],
                sesion_id: str, usuario_id: str, turno_id: str, inicio: float, texto: str,
                enmascarados: dict[str, int], modelo: str, tokens: list[int]) -> RespuestaChat:
-        citas = db.citas_de_sesion(sesion_id).union(herramientas.citas_turno)
+        citas = db.citas_de_sesion(sesion_id, solo_con_pasaje=True).union(herramientas.citas_turno)
         texto_modelo = texto_con_politicas_recuperadas(texto_modelo, citas).strip()
         hallazgos = herramientas.hallazgos_turno
         h = hallazgos_publicables(hallazgos, citas)
@@ -310,8 +310,9 @@ class ServicioChat:
         db.guardar_turno(turno_id, sesion_id, ruta, fuente=fuente, motivo=motivo, faq_id=faq_id,
                          similitud=similitud, modelo=modelo, tokens=(tokens[0], tokens[1]),
                          latencia_ms=latencia, herramientas=usadas or [], citas=citas,
-                         enmascarados=enmascarados or {})
-        recuperadas = db.citas_de_sesion(sesion_id) if h else set()
+                         enmascarados=enmascarados or {},
+                         evidencias=h.evidencias_turno.values() if h else ())
+        recuperadas = db.citas_de_sesion(sesion_id, solo_con_pasaje=True) if h else set()
         publicados = hallazgos_publicables(h.hallazgos_turno, recuperadas) if h else []
         logs.info("turno.fin", turno_id, ruta=ruta, ms=latencia, tokens_entrada=tokens[0],
                   tokens_salida=tokens[1], herramientas=len(usadas or []), hallazgos=len(publicados))

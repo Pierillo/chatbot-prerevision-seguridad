@@ -1,10 +1,16 @@
 """La API FastAPI con TestClient: mismo servicio de pruebas (sin red ni clave)."""
 from __future__ import annotations
 
+import csv
+import io
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import config, main
+from app.datos import db
+from app.rag.fragmentos import Fragmento
 from tests.conftest import despues_de, llamada, respuesta
 from tests.test_turno import HALLAZGO_BOLA
 
@@ -78,6 +84,84 @@ def test_revision_informes_y_aislamiento_por_sesion(cliente):
 
     lista = cliente.get("/api/sesiones/s-api/revisiones").json()["revisiones"]
     assert lista[0]["id"] == rev and lista[0]["a_seguridad"] == 1
+
+
+def test_reverifica_la_regla_y_conserva_el_pasaje_examinado(cliente, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CARPETA_LINEAMIENTOS", tmp_path)
+    registro = tmp_path / "politicas_seguridad_banco_andesur.md"
+    registro.write_text("Código: LSA-2026 | Versión: 2.1\n\n"
+                        "## POL-01 Autorización\n"
+                        "- **POL-01.1** Validar la pertenencia del recurso.\n", encoding="utf-8")
+    hallazgo = {**HALLAZGO_BOLA, "fuentes": ["POL-01.1"], "estado": "confirmado",
+                "evidencias": [{"cita": "POL-01.1", "version": "9.9", "extracto": "Texto inventado"}]}
+    registrar = {"solucion": "AutoConecta", "hallazgos": [hallazgo]}
+
+    def reconsiderar(resultado):
+        revision = db.obtener_revision(resultado["revision_id"], "s-api")
+        previo, = revision["hallazgos"]
+        assert previo["estado"] == "a_confirmar" and previo["evidencias"] == []
+        assert db.revision_publicable(revision)["hallazgos"] == []
+        pasaje, = resultado["pasajes_por_revisar"]
+        assert pasaje["extracto"] == "Validar la pertenencia del recurso."
+        return respuesta(tool_calls=[llamada("registrar_revision", **registrar,
+                                              revision_id=resultado["revision_id"])])
+
+    cliente.servicio.router_falso.respuestas = [
+        respuesta(tool_calls=[llamada("registrar_revision", **registrar)]),
+        despues_de("registrar_revision", reconsiderar),
+        respuesta("Registré la revisión."),
+    ]
+    turno = _chat(cliente, "API de vehículos: GET /vehiculos/{id}/ubicacion solo pide token").json()
+    visible, = turno["hallazgos"]
+    evidencia, = visible["evidencias"]
+    assert evidencia["fuente"] == "LSA-2026" and evidencia["version"] == "2.1"
+    assert evidencia["linea"] == 4 and evidencia["seccion"] == "POL-01 Autorización"
+    assert evidencia["extracto"] == "Validar la pertenencia del recurso."
+    assert len(evidencia["sha256"]) == 64
+
+    registro.write_text(registro.read_text("utf-8").replace("2.1", "2.2").replace(
+        evidencia["extracto"], "Validar la titularidad en cada operación."), encoding="utf-8")
+    cliente.servicio.indice.construir([
+        Fragmento("pol-01-1", "Validar la titularidad en cada operación.",
+                  {"cita": "POL-01.1", "tipo": "lineamiento", "fuente": "LSA-2026"})
+    ], avisar=lambda _: None)
+    ruta = f"/api/revisiones/{turno['revision_id']}"
+    params = {"sesion_id": "s-api"}
+    detalle = cliente.get(ruta, params=params).json()
+    assert detalle["hallazgos"][0]["evidencias"] == [evidencia]
+    assert cliente.get(f"{ruta}/informe.md", params=params).text.count(evidencia["extracto"]) == 1
+    cuerpo_csv = cliente.get(f"{ruta}/informe.csv", params=params).content.decode("utf-8-sig")
+    fila, = csv.DictReader(io.StringIO(cuerpo_csv))
+    assert json.loads(fila["evidencias"]) == [evidencia]
+
+
+def test_sin_registro_oficial_el_indice_no_acredita_una_politica(cliente, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CARPETA_LINEAMIENTOS", tmp_path)
+    cliente.servicio.router_falso.respuestas = [
+        respuesta(tool_calls=[llamada("buscar_lineamiento", consulta="BOLA validar dueño")]),
+        respuesta(tool_calls=[llamada("registrar_revision", solucion="AutoConecta",
+                                      hallazgos=[dict(HALLAZGO_BOLA, fuentes=["POL-01.1"])])]),
+        respuesta("Registré POL-01.1."),
+    ]
+    turno = _chat(cliente, "API de vehículos: GET /vehiculos/{id}/ubicacion solo pide token").json()
+    assert turno["hallazgos"] == [] and "POL-01.1" not in turno["respuesta"]
+    pendiente, = db.obtener_revision(turno["revision_id"], "s-api")["hallazgos"]
+    assert pendiente["estado"] == "a_confirmar" and pendiente["evidencias"] == []
+
+
+@pytest.mark.parametrize("cita,existe", [("POL-01.1", True), ("POL-01.99", False)])
+def test_busqueda_por_id_exacto_no_usa_el_indice(cliente, monkeypatch, cita, existe):
+    def inesperada(*args, **kwargs):
+        pytest.fail("Una consulta exacta no requiere búsqueda vectorial")
+
+    monkeypatch.setattr(cliente.servicio.indice, "buscar", inesperada)
+    cliente.servicio.router_falso.respuestas = [
+        respuesta(tool_calls=[llamada("buscar_lineamiento", consulta=cita)]),
+        respuesta("Listo."),
+    ]
+    turno = _chat(cliente, "API de vehículos: GET /vehiculos/{id}/ubicacion solo pide token").json()
+    assert turno["herramientas"][0]["ok"]
+    assert [d["cita"] for d in turno["documentos"]] == ([cita] if existe else [])
 
 
 def test_historial_borrado_logs_y_metricas(cliente):
