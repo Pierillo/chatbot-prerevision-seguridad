@@ -25,9 +25,10 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from app import config
+from app.seguridad.salida import hallazgos_publicables, texto_con_politicas_recuperadas
 
 _CANDADO = threading.Lock()
 
@@ -306,9 +307,28 @@ def revisiones_de(sesion_id: str) -> list[dict[str, Any]]:
             "SELECT r.id, r.solucion, r.estado, r.actualizada, COUNT(h.id) AS hallazgos, "
             "SUM(h.requiere_seguridad) AS a_seguridad, "
             "SUM(h.estado = 'a_confirmar') AS a_confirmar FROM revisiones r "
-            "LEFT JOIN hallazgos h ON h.revision_id = r.id WHERE r.sesion_id = ? "
+            "LEFT JOIN hallazgos h ON h.revision_id = r.id AND h.fuente_recuperada IS NOT 0 "
+            "WHERE r.sesion_id = ? "
             "GROUP BY r.id ORDER BY r.actualizada DESC", (sesion_id,)).fetchall()
     return [dict(f) for f in filas]
+
+
+def revision_publicable(revision: dict[str, Any], citas_turno: Iterable[str] = ()) -> dict[str, Any]:
+    citas = citas_de_sesion(revision["sesion_id"]).union(citas_turno)
+    hallazgos = hallazgos_publicables(revision["hallazgos"], citas)
+    resumen = revision["resumen"] if len(hallazgos) == len(revision["hallazgos"]) else ""
+    return {
+        **revision,
+        "hallazgos": hallazgos,
+        "solucion": texto_con_politicas_recuperadas(revision["solucion"], citas),
+        "resumen": texto_con_politicas_recuperadas(resumen or "", citas),
+        "preguntas": [texto_con_politicas_recuperadas(p, citas) for p in revision["preguntas"]],
+        "escalamientos": [
+            {**e, "motivo": texto_con_politicas_recuperadas(e["motivo"], citas),
+             "puntos": [texto_con_politicas_recuperadas(p, citas) for p in e["puntos"]]}
+            for e in revision["escalamientos"]
+        ],
+    }
 
 
 def escalar(revision_id: str, sesion_id: str, motivo: str, puntos: list[str]) -> str | None:
@@ -329,7 +349,7 @@ def escalar(revision_id: str, sesion_id: str, motivo: str, puntos: list[str]) ->
 # ---------------------------------------------------------------------------
 # Métricas
 # ---------------------------------------------------------------------------
-def metricas() -> dict[str, Any]:
+def metricas(*, solo_publicados: bool = False) -> dict[str, Any]:
     with conexion() as con:
         rutas = {f["ruta"]: f["n"] for f in con.execute(
             "SELECT ruta, COUNT(*) AS n FROM turnos GROUP BY ruta")}
@@ -340,9 +360,11 @@ def metricas() -> dict[str, Any]:
         latencias = [f["latencia_ms"] for f in con.execute(
             "SELECT latencia_ms FROM turnos WHERE ruta = 'modelo' ORDER BY latencia_ms")]
         severidades = {f["severidad"]: f["n"] for f in con.execute(
-            "SELECT severidad, COUNT(*) AS n FROM hallazgos GROUP BY severidad")}
+            "SELECT severidad, COUNT(*) AS n FROM hallazgos "
+            "WHERE NOT ? OR fuente_recuperada IS NOT 0 GROUP BY severidad", (solo_publicados,))}
         estados = {f["estado"]: f["n"] for f in con.execute(
-            "SELECT estado, COUNT(*) AS n FROM hallazgos GROUP BY estado")}
+            "SELECT estado, COUNT(*) AS n FROM hallazgos "
+            "WHERE NOT ? OR fuente_recuperada IS NOT 0 GROUP BY estado", (solo_publicados,))}
         revisiones = con.execute("SELECT COUNT(*) AS n, SUM(estado = 'escalada') AS escaladas "
                                  "FROM revisiones").fetchone()
 

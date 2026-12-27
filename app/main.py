@@ -215,7 +215,7 @@ def _revision_de(revision_id: str, sesion_id: str) -> dict[str, Any]:
     revision = db.obtener_revision(revision_id, sesion_id)
     if revision is None:                       # misma respuesta si no existe o no es suya
         raise HTTPException(404, "Revisión no encontrada en esta sesión.")
-    return revision
+    return db.revision_publicable(revision)
 
 
 @app.get("/api/revisiones/{revision_id}")
@@ -276,7 +276,7 @@ def ver_logs(n: int = Query(80, ge=1, le=500), nivel: str | None = Query(None, p
 
 @app.get("/api/metricas")
 def metricas() -> dict[str, Any]:
-    return db.metricas()
+    return db.metricas(solo_publicados=True)
 
 
 @app.exception_handler(Exception)

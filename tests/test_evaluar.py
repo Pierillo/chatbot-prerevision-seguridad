@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from app import config
+from app.rag.indice import Resultado
 from scripts import evaluar_casos as ev
 from tests.conftest import llamada, respuesta
 from tests.test_indice import embedder_falso
@@ -88,7 +89,12 @@ def test_caso_completo_con_router_falso(servicio, tmp_path, monkeypatch):
     assert ev.main(["--casos", "02", "--sin-casos", "--salida", str(tmp_path / "eval")],
                    servicio=servicio,
                    embedder=embedder_falso) in (0, 1)        # --sin-casos: solo escenarios
+    citas = list(dict.fromkeys(h["fuentes"][0] for h in exactos + [inventado]))
+    fragmentos = [Resultado(cita, "Pasaje sintético", {"cita": cita, "fuente": cita}, 1.0)
+                  for cita in citas]
+    monkeypatch.setattr(servicio.indice, "buscar", lambda consulta, donde=None: fragmentos)
     servicio.router_falso.respuestas = [
+        respuesta(tool_calls=[llamada("buscar_lineamiento", consulta="Revisión de constancias")]),
         respuesta(tool_calls=[llamada("registrar_revision", solucion="Constancias",
                                       hallazgos=exactos + [inventado])]),
         respuesta("Listo."),
