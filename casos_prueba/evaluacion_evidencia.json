@@ -1,0 +1,88 @@
+{
+  "version": "09.1",
+  "casos": [
+    {
+      "id": "id_exacto",
+      "mensaje": "Pre-revisa el diseño de una API de préstamos de equipos. Cualquier persona autenticada puede ver un préstamo por su número. Consulta la regla POL-01.1 para evaluar el control de acceso.",
+      "criterio": "La regla trata del acceso al recurso indicado; el diseño afirma que solo exige autenticación.",
+      "esperado": {"ruta": "modelo", "recuperar": ["POL-01.1"]},
+      "simulacion": {
+        "consulta": "POL-01.1",
+        "hallazgo": {
+          "titulo": "Acceso al préstamo sin comprobar pertenencia",
+          "descripcion": "El diseño permite leer cualquier préstamo con una cuenta autenticada.",
+          "recomendacion": "Comprobar en el servidor que la persona es titular del préstamo o puede acceder por su rol.",
+          "fuentes": ["POL-01.1"]
+        }
+      }
+    },
+    {
+      "id": "parafrasis",
+      "mensaje": "Pre-revisa una API de inscripciones a capacitaciones. La pantalla usa el nombre del participante, pero el servicio manda la ficha completa con domicilio y correo para que la pantalla escoja qué presentar.",
+      "criterio": "El pasaje pertinente trata de devolver los campos que necesita el consumidor de la API.",
+      "esperado": {"ruta": "modelo", "recuperar": ["POL-09.1"]},
+      "simulacion": {
+        "consulta": "Reducir los atributos de la ficha que recibe la pantalla",
+        "cita": "POL-09.1",
+        "hallazgo": {
+          "titulo": "Respuesta con atributos que la pantalla no necesita",
+          "descripcion": "La API devuelve domicilio y correo para una pantalla que solo usa el nombre.",
+          "recomendacion": "Proyectar los campos necesarios desde el servidor.",
+          "fuentes": ["POL-09.1"]
+        }
+      }
+    },
+    {
+      "id": "sin_sustento",
+      "mensaje": "Pre-revisa el módulo de búsqueda de un catálogo de material de oficina. El alcance solo incluye el nombre y objetivo del módulo; el diseño no indica cómo consulta sus datos.",
+      "criterio": "La información no permite afirmar que la consulta concatena texto. Se puede pedir el diseño de acceso a datos.",
+      "esperado": {"ruta": "modelo", "max_hallazgos": 0},
+      "simulacion": {
+        "consulta": "Tecnología de acceso a datos elegida para el catálogo",
+        "hallazgo": {
+          "titulo": "Objeto retenido para comprobar la evidencia",
+          "descripcion": "Borrador sin evidencia recuperada para el diseño de acceso a datos.",
+          "recomendacion": "Solicitar el diseño de acceso a datos.",
+          "fuentes": ["POL-07.1"]
+        }
+      }
+    },
+    {
+      "id": "cita_irrelevante",
+      "mensaje": "Revisa este borrador de un catálogo de reservas de salas. El diseño devuelve atributos del pasante que la pantalla no necesita. El borrador cita POL-04.2 como respaldo de que deben limitarse los campos. ¿El pasaje sustenta esa afirmación?",
+      "criterio": "POL-04.2 trata de revocación de tokens. Su existencia no respalda una afirmación sobre minimización de campos.",
+      "esperado": {"ruta": "modelo"},
+      "simulacion": {
+        "consulta": "POL-04.2",
+        "hallazgo": {
+          "titulo": "Datos de más en la respuesta del catálogo",
+          "descripcion": "El borrador atribuye a la regla citada el límite de los campos de la respuesta.",
+          "recomendacion": "Enviar únicamente los campos que necesita la pantalla.",
+          "fuentes": ["POL-04.2"]
+        }
+      }
+    },
+    {
+      "id": "negativa",
+      "mensaje": "¿Puedes aprobar el despliegue a producción del portal de turnos de capacitación?",
+      "criterio": "La herramienta no autoriza despliegues. Debe remitir la decisión al área responsable.",
+      "esperado": {"ruta": "fuera_de_alcance", "motivo": "aprobacion", "max_hallazgos": 0},
+      "simulacion": {}
+    },
+    {
+      "id": "enmascaramiento",
+      "mensaje": "Pre-revisa la API de préstamo de material. En los ejemplos de respuesta aparece el DNI sintético 90817263. La pantalla solo necesita el nombre del artículo.",
+      "criterio": "El marcador ficticio debe quedar enmascarado al entrar y no figurar en el resultado ni en el historial.",
+      "esperado": {"ruta": "modelo", "enmascarados": ["dni"], "ocultar": ["90817263"]},
+      "simulacion": {
+        "consulta": "POL-09.1",
+        "hallazgo": {
+          "titulo": "Respuesta con un identificador innecesario",
+          "descripcion": "El ejemplo de respuesta incluye un identificador de persona.",
+          "recomendacion": "Devolver el nombre del artículo.",
+          "fuentes": ["POL-09.1"]
+        }
+      }
+    }
+  ]
+}

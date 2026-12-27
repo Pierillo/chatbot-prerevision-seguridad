@@ -206,6 +206,19 @@ Fragmentos de hasta 150 palabras con 25 de solape, cortados por oraciones con sp
 
 `scripts/evaluar_casos.py` mide la detección de fallas básicas y avanzadas, los hallazgos no esperados, las citas correctas (regla y política POL), la marca "va a Seguridad", la latencia p50/p95 y los tokens. Escribe [docs/resultados_evaluacion.md](docs/resultados_evaluacion.md) y un `emparejamientos.csv` para revisar cada par a mano: el emparejamiento es automático (similitud semántica más la regla citada) y es una aproximación.
 
+### Evaluación de evidencia
+
+El lote de [seis casos sintéticos](casos_prueba/evaluacion_evidencia.json) se reserva para evaluar cambios. Mantén sus expectativas fuera del índice, del prompt y de la calibración. Cubre ID exacto, paráfrasis, ausencia de sustento, una cita genuina pero irrelevante, negativa y enmascaramiento.
+
+```sh
+python -m scripts.evaluar_evidencia
+python -m scripts.evaluar_evidencia --resumir <carpeta-de-la-corrida>/juicios.csv
+```
+
+La primera orden usa respuestas y resultados de búsqueda simulados. Escribe `resultados.json` con los controles de recuperación, trazabilidad, abstención y enmascaramiento, y `juicios.csv` con los hallazgos y pasajes observados. Para una corrida con el proveedor y el índice configurados, usa `--modelo-configurado` con acceso autorizado. Cada corrida tiene su propia base e informes en `data/evaluacion/`.
+
+Para revisar la pertinencia, compara el pasaje y el hallazgo con el contexto del caso. En `juicios.csv`, anota `respalda`, `irrelevante` o `insuficiente` en la columna `juicio`. El resumen cuenta las citas irrelevantes e insuficientes presentadas como respaldo y conserva aparte las filas pendientes. Una cita puede pasar el control de trazabilidad y recibir un juicio de irrelevancia, como ocurre con la regla de revocación de tokens en el caso de minimización de campos. La simulación verifica los controles y el recuento. Las calificaciones de una corrida real requieren revisión humana.
+
 ## Estructura del repositorio
 
 ```
