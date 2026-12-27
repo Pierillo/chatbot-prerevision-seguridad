@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS turnos (
     latencia_ms  INTEGER DEFAULT 0,
     herramientas TEXT DEFAULT '[]',
     citas        TEXT DEFAULT '[]',
+    evidencias   TEXT NOT NULL DEFAULT '[]',
     enmascarados TEXT DEFAULT '{}',
     creado       TEXT NOT NULL
 );
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS hallazgos (
                   CHECK (estado IN ('confirmado', 'a_confirmar')),
     verificar     TEXT,
     fuente_recuperada INTEGER,
+    evidencias    TEXT,
     creado        TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS escalamientos (
@@ -138,9 +140,11 @@ def inicializar() -> None:
 # Columnas agregadas después de la primera versión: una base existente las recibe
 # al arrancar (SQLite no las agrega con CREATE TABLE IF NOT EXISTS).
 MIGRACIONES = {
+    "turnos": {"evidencias": "TEXT NOT NULL DEFAULT '[]'"},
     "hallazgos": {
         "estado": "TEXT NOT NULL DEFAULT 'a_confirmar'",
         "verificar": "TEXT",
+        "evidencias": "TEXT",
     },
 }
 
@@ -197,27 +201,40 @@ def guardar_turno(turno_id: str, sesion_id: str, ruta: str, *, fuente: str = "",
                   motivo: str = "", faq_id: str | None = None, similitud: float | None = None,
                   modelo: str = "", tokens: tuple[int, int] = (0, 0), latencia_ms: int = 0,
                   herramientas: list[dict] | None = None, citas: list[str] | None = None,
-                  enmascarados: dict[str, int] | None = None) -> None:
+                  enmascarados: dict[str, int] | None = None,
+                  evidencias: Iterable[dict[str, Any]] = ()) -> None:
     with conexion() as con:
         con.execute(
             "INSERT OR REPLACE INTO turnos (turno_id, sesion_id, ruta, fuente, motivo, faq_id, "
             "similitud, modelo, tokens_entrada, tokens_salida, latencia_ms, herramientas, citas, "
-            "enmascarados, creado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "enmascarados, creado, evidencias) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (turno_id, sesion_id, ruta, fuente, motivo, faq_id, similitud, modelo,
              int(tokens[0]), int(tokens[1]), int(latencia_ms),
              json.dumps(herramientas or [], ensure_ascii=False, default=str),
              json.dumps(citas or [], ensure_ascii=False),
-             json.dumps(enmascarados or {}, ensure_ascii=False), _ahora()))
+             json.dumps(enmascarados or {}, ensure_ascii=False), _ahora(),
+             json.dumps(list(evidencias), ensure_ascii=False)))
 
 
-def citas_de_sesion(sesion_id: str) -> set[str]:
+def citas_de_sesion(sesion_id: str, *, solo_con_pasaje: bool = False) -> set[str]:
     """Citas que buscar_lineamiento devolvió en esta conversación."""
     with conexion() as con:
-        filas = con.execute("SELECT citas FROM turnos WHERE sesion_id = ?", (sesion_id,)).fetchall()
+        filas = con.execute("SELECT citas, evidencias FROM turnos WHERE sesion_id = ?",
+                            (sesion_id,)).fetchall()
     citas: set[str] = set()
     for f in filas:
         citas.update(json.loads(f["citas"] or "[]"))
+    if solo_con_pasaje:
+        externas = {cita for cita in citas if not cita.startswith("POL-")}
+        return externas | {e["cita"] for fila in filas for e in json.loads(fila["evidencias"])}
     return citas
+
+
+def evidencias_de_sesion(sesion_id: str) -> dict[str, dict[str, Any]]:
+    with conexion() as con:
+        filas = con.execute("SELECT evidencias FROM turnos WHERE sesion_id = ? ORDER BY rowid",
+                            (sesion_id,)).fetchall()
+    return {e["cita"]: e for fila in filas for e in json.loads(fila["evidencias"])}
 
 
 # ---------------------------------------------------------------------------
@@ -262,14 +279,15 @@ def _insertar_hallazgos(con: sqlite3.Connection, revision_id: str,
     ahora = _ahora()
     con.executemany(
         "INSERT INTO hallazgos (revision_id, titulo, severidad, descripcion, recomendacion, "
-        "fuentes, requiere_seguridad, nivel, estado, verificar, fuente_recuperada, creado) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "fuentes, requiere_seguridad, nivel, estado, verificar, fuente_recuperada, creado, evidencias) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [(revision_id, h["titulo"], h["severidad"], h.get("descripcion", ""),
           h.get("recomendacion", ""), json.dumps(h["fuentes"], ensure_ascii=False),
           int(bool(h["requiere_seguridad"])), h.get("nivel", "basico"),
           h.get("estado", "a_confirmar"), h.get("verificar", ""),
           None if h.get("fuente_recuperada") is None else int(bool(h["fuente_recuperada"])),
-          ahora) for h in hallazgos])
+          ahora, json.dumps(h["evidencias"], ensure_ascii=False) if "evidencias" in h else None)
+         for h in hallazgos])
 
 
 def obtener_revision(revision_id: str, sesion_id: str | None = None) -> dict[str, Any] | None:
@@ -294,7 +312,8 @@ def obtener_revision(revision_id: str, sesion_id: str | None = None) -> dict[str
         {**dict(h), "fuentes": json.loads(h["fuentes"]),
          "requiere_seguridad": bool(h["requiere_seguridad"]),
          "fuente_recuperada": None if h["fuente_recuperada"] is None
-         else bool(h["fuente_recuperada"])}
+         else bool(h["fuente_recuperada"]),
+         "evidencias": json.loads(h["evidencias"]) if h["evidencias"] is not None else None}
         for h in hallazgos]
     revision["escalamientos"] = [{**dict(e), "puntos": json.loads(e["puntos"] or "[]")}
                                  for e in escalamientos]
@@ -314,8 +333,11 @@ def revisiones_de(sesion_id: str) -> list[dict[str, Any]]:
 
 
 def revision_publicable(revision: dict[str, Any], citas_turno: Iterable[str] = ()) -> dict[str, Any]:
+    citas_turno = set(citas_turno)
     citas = citas_de_sesion(revision["sesion_id"]).union(citas_turno)
     hallazgos = hallazgos_publicables(revision["hallazgos"], citas)
+    if any(h.get("evidencias") is not None for h in revision["hallazgos"]):
+        citas = citas_de_sesion(revision["sesion_id"], solo_con_pasaje=True).union(citas_turno)
     resumen = revision["resumen"] if len(hallazgos) == len(revision["hallazgos"]) else ""
     return {
         **revision,

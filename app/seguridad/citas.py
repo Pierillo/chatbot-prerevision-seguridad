@@ -13,13 +13,16 @@ no llega al líder técnico. Se reconocen los formatos de cita del corpus:
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from functools import lru_cache
 from pathlib import Path
 
 from app import config
+from app.rag.cargadores import RE_POLITICA, RE_REGLA
 
-RE_POL = re.compile(r"\bPOL-(\d{2})(?:\.(\d{1,2}))?\b", re.IGNORECASE)
+RE_POL = re.compile(r"\bPOL-(\d{2})(?:\.(\d+))?\b(?!\.\d)", re.IGNORECASE)
+RE_VERSION = re.compile(r"^Código:\s*([^|\n]+)\|\s*Versión:\s*([^|\n]+)", re.MULTILINE)
 RE_ASVS = re.compile(r"\b(?:ASVS\s*(?:5\.0\s*)?)?V(\d{1,2})\.(\d{1,2})\.(\d{1,2})\b", re.IGNORECASE)
 RE_API = re.compile(r"\bAPI(\d{1,2}):2023\b", re.IGNORECASE)
 RE_TOP10 = re.compile(r"\bA(\d{2}):2025\b", re.IGNORECASE)
@@ -45,14 +48,54 @@ def politicas_internas() -> frozenset[str]:
     return frozenset(r.split(".")[0] for r in reglas_internas())
 
 
-def es_cita_valida(cita: str) -> tuple[bool, str]:
+def pasajes_internos() -> dict[str, dict]:
+    """Lee la versión y las reglas exactas de una misma copia del documento oficial."""
+    ruta = config.CARPETA_LINEAMIENTOS / "politicas_seguridad_banco_andesur.md"
+    try:
+        contenido = ruta.read_bytes()
+        texto = contenido.decode("utf-8-sig")
+    except (OSError, UnicodeError):
+        return {}
+    version = RE_VERSION.search(texto)
+    if not version:
+        return {}
+    fuente, numero = (campo.strip() for campo in version.groups())
+    if not fuente or not numero:
+        return {}
+    documento = {
+        "fuente": fuente, "version": numero, "archivo": ruta.name,
+        "sha256": hashlib.sha256(contenido).hexdigest(),
+    }
+    pasajes = {}
+    politica = ""
+    seccion = ""
+    for linea, contenido_linea in enumerate(texto.splitlines(), 1):
+        if contenido_linea.startswith("## "):
+            encabezado = RE_POLITICA.fullmatch(contenido_linea)
+            politica = encabezado[1] if encabezado else ""
+            seccion = contenido_linea[3:]
+        regla = RE_REGLA.fullmatch(contenido_linea)
+        if regla and regla[1].split(".")[0] == politica:
+            cita, extracto = regla.groups()
+            if cita in pasajes:
+                return {}  # dos reglas con el mismo ID impiden una resolución inequívoca
+            pasajes[cita] = {
+                **documento, "cita": cita, "seccion": seccion, "linea": linea, "extracto": extracto,
+            }
+    return pasajes
+
+
+def es_cita_valida(cita: str, reglas: set[str] | None = None) -> tuple[bool, str]:
     """(válida, motivo). Una POL debe existir; las demás deben tener formato reconocido."""
     cita = (cita or "").strip()
     if not cita:
         return False, "cita vacía"
     if m := RE_POL.search(cita):
         codigo = f"POL-{m.group(1)}" + (f".{m.group(2)}" if m.group(2) else "")
-        conocidas = reglas_internas() if m.group(2) else politicas_internas()
+        if reglas is None:
+            conocidas = reglas_internas() if m.group(2) else politicas_internas()
+        else:
+            conocidas = reglas if m.group(2) else {regla.split(".")[0] for regla in reglas}
         if conocidas and codigo.upper() not in conocidas:
             return False, f"{codigo} no existe en LSA-2026"
         return True, ""

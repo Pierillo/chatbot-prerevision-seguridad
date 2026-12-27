@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from app import config
 
 FORMATOS = ("md", "csv")
 COLUMNAS = ["revision_id", "solucion", "titulo", "estado", "severidad", "nivel", "requiere_seguridad",
-            "fuentes", "descripcion", "recomendacion", "verificar"]
+            "fuentes", "descripcion", "recomendacion", "verificar", "evidencias"]
 ESTADO_TEXTO = {"confirmado": "confirmado", "a_confirmar": "a confirmar"}
 
 
@@ -54,6 +55,13 @@ def _md(revision: dict[str, Any]) -> str:
         ]
         if h.get("verificar"):
             lineas.append(f"- **Qué confirmar:** {h['verificar']}")
+        for evidencia in h.get("evidencias") or []:
+            lineas += [
+                f"- **{evidencia['cita']} · {evidencia['fuente']} v{evidencia['version']}** "
+                f"— {evidencia['seccion']}, `{evidencia['archivo']}` línea {evidencia['linea']}",
+                f"  > {evidencia['extracto']}",
+                f"  SHA-256 del documento `{evidencia['sha256']}`",
+            ]
         lineas.append("")
     if revision.get("preguntas"):
         lineas += ["## Preguntas pendientes", ""] + [f"- {p}" for p in revision["preguntas"]] + [""]
@@ -79,6 +87,7 @@ def _csv(revision: dict[str, Any]) -> str:
             "fuentes": "; ".join(h["fuentes"]),
             "descripcion": h.get("descripcion") or "", "recomendacion": h.get("recomendacion") or "",
             "verificar": h.get("verificar") or "",
+            "evidencias": json.dumps(h["evidencias"], ensure_ascii=False) if h.get("evidencias") else "",
         })
     return salida.getvalue()
 
